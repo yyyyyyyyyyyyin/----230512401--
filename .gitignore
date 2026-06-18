@@ -1,0 +1,31 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.idea/
+.vscode/
+
+# Python packaging / virtual env
+.venv/
+venv/
+env/
+
+# Generated artifacts
+data/hf_cache/
+data/bert-base-chinese/
+models/bert-base-chinese/
+models/bert_sentiment/
+models/*.pt
+models/*.pkl
+models/*.png
+models/*.csv
+evaluation/*.png
+evaluation/*.csv
+evaluation/*.txt
+
+# Large archives / caches
+*.tar.gz
+*.zip

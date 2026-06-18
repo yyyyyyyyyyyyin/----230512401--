@@ -1,0 +1,26 @@
+# 基于自然语言处理的中文情感分析系统 - 依赖清单
+# Chinese Sentiment Analysis System Dependencies
+
+# === 核心NLP库 ===
+jieba==0.42.1                 # 中文分词
+gensim==4.3.3                 # Word2Vec词向量
+transformers==4.51.3          # BERT模型
+torch==2.5.1                  # PyTorch深度学习
+scikit-learn==1.5.1           # 传统ML模型
+
+# === 数据处理 ===
+pandas==2.3.3
+numpy==1.26.4
+
+# === 可视化 ===
+matplotlib==3.10.6
+seaborn==0.13.2
+wordcloud==1.9.4
+
+# === Web框架 ===
+flask==3.0.3
+flask-cors==5.0.1
+
+# === 工具库 ===
+tqdm==4.67.1                  # 进度条
+datasets==3.2.0                # HuggingFace数据集
