@@ -11,6 +11,8 @@ scikit-learn==1.5.1           # 传统ML模型
 # === 数据处理 ===
 pandas==2.3.3
 numpy==1.26.4
+openpyxl==3.1.5
+xlrd==2.0.1
 
 # === 可视化 ===
 matplotlib==3.10.6
