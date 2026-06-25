@@ -10,7 +10,7 @@
 """
 
 import os
-os.environ['KMP_DUPLICATE_LIB_OK'] = 'TRUE'
+os.environ['KMP_DUPLICATE_LIB_OK'] = 'TRUE' # 允许程序重复加载 OpenMP 多线程库
 
 import os
 import sys
@@ -18,7 +18,7 @@ import time
 import argparse
 
 # ==================== 路径设置 ====================
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__)) # 基础工程根路径
 PROJECT_DIR = BASE_DIR
 DATA_DIR = os.path.join(PROJECT_DIR, 'data')
 MODELS_DIR = os.path.join(PROJECT_DIR, 'models')
@@ -48,7 +48,7 @@ def step1_data_preprocessing():
         split_data, load_sentiment_dataset
     )
 
-    # 生成停用词文件
+    # 生成停用词文件，拼接停用词文件完整路径 data/stopwords/stopwords.txt
     stopwords_path = os.path.join(DATA_DIR, 'stopwords', 'stopwords.txt')
     generate_stopwords_file(stopwords_path)
     print(f"  [OK] 停用词表已生成: {stopwords_path}")
@@ -66,7 +66,14 @@ def step1_data_preprocessing():
     # 文本清洗封装在 TextPreprocessor 的 clean_text 方法
     preprocessor = TextPreprocessor()
     print("  正在进行分词处理...")
+
+    # 循环列表里每一条文本，
+    # 依次执行clean_text()：清洗噪声（去掉标点、表情、特殊符号）
+    # tokenize_and_filter()：jieba 分词 + 过滤停用词、过滤单字
+    # 单词列表用空格拼接为字符串：
     df['text_processed'] = preprocessor.preprocess(df['text'].tolist())
+
+    # 生成词表
     preprocessor.build_vocab(df['text_processed'].tolist(), min_freq=2)
 
     # 划分数据集
@@ -83,28 +90,15 @@ def step1_data_preprocessing():
     preprocessor.save(os.path.join(MODELS_DIR, 'preprocessor.pkl'))
     print(f"  词汇表大小: {preprocessor.vocab_size}")
 
-    # 生成词云
-    try:
-        import sys
-        sys.path.insert(0, os.path.join(PROJECT_DIR, 'evaluation'))
-        import evaluation as eval_module
-        eval_module.generate_wordcloud(
-            df[df['label']==1]['text_processed'].tolist(), label=1,
-            save_path=os.path.join(EVAL_DIR, 'wordcloud_positive.png'),
-            title='积极评论词云'
-        )
-        eval_module.generate_wordcloud(
-            df[df['label']==0]['text_processed'].tolist(), label=0,
-            save_path=os.path.join(EVAL_DIR, 'wordcloud_negative.png'),
-            title='消极评论词云'
-        )
-    except Exception as e:
-        print(f"  [跳过] 词云生成失败: {e}")
-
     print("\n  Step 1 完成!")
     return df, train, val, test, preprocessor
 
-
+"""
+流水线第二步，使用传统机器学习完成情感分类，
+底层基于 TF-IDF 文本特征 + SVM / 朴素贝叶斯 / 逻辑回归等模型；
+输入: Step1 输出的训练集、测试集、预处理器，
+输出:各模型评估指标与汇总表格。
+"""
 # ==================== 步骤2: 传统ML模型 ====================
 def step2_traditional_ml(train, test, preprocessor):
     """Step 2: 传统机器学习模型"""
@@ -131,7 +125,7 @@ def step2_traditional_ml(train, test, preprocessor):
 
 
 # ==================== 步骤3: 深度学习模型 ====================
-def step3_deep_learning(train, val, test, preprocessor):
+def step3_deep_learning(train, val, test, preprocessor): # 存着全局词表
     """Step 3: 深度学习模型"""
     print("\n" + "=" * 65)
     print("  Step 3: 深度学习模型 (TextCNN / BiLSTM)")
@@ -146,7 +140,7 @@ def step3_deep_learning(train, val, test, preprocessor):
         train['label'].values,
         val['label'].values,
         test['label'].values,
-        preprocessor.vocab,
+        preprocessor.vocab, # 全局词表
         max_len=100
     )
 
@@ -193,6 +187,15 @@ def step4_bert(train, val, test):
         }]
         import pandas as pd
         pd.DataFrame(results).to_csv(os.path.join(MODELS_DIR, 'bert_results.csv'), index=False)
+        try:
+            from deep_learning.bert_model import plot_bert_confusion_matrix
+            plot_bert_confusion_matrix(
+                metrics['labels'],
+                metrics['preds'],
+                os.path.join(MODELS_DIR, 'bert_cm.png')
+            )
+        except Exception:
+            pass
         print(f"\n  BERT测试集 F1: {metrics['f1']:.4f} | Acc: {metrics['acc']:.4f}")
         print("\n  Step 4 完成!")
         return results
@@ -221,9 +224,14 @@ def step4_bert(train, val, test):
 
     # 绘制训练曲线
     try:
-        from deep_learning.bert_model import plot_bert_training_curve
+        from deep_learning.bert_model import plot_bert_training_curve, plot_bert_confusion_matrix
         plot_bert_training_curve(history,
             os.path.join(MODELS_DIR, 'bert_training_curve.png'))
+        plot_bert_confusion_matrix(
+            final_metrics['labels'],
+            final_metrics['preds'],
+            os.path.join(MODELS_DIR, 'bert_cm.png')
+        )
     except Exception:
         pass
 

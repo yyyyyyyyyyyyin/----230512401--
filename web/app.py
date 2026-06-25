@@ -26,6 +26,7 @@ EVAL_DIR = os.path.join(PROJECT_DIR, 'evaluation')
 DEMO_DIR = os.path.join(PROJECT_DIR, 'demo_upload_files')
 
 import sys
+sys.path.insert(0, PROJECT_DIR)
 sys.path.insert(0, PREPROCESS_DIR)
 
 # ==================== Flask 应用 ====================
@@ -36,9 +37,14 @@ CORS(app)
 textcnn_model = None
 bilstm_model = None
 tfidf_vectorizer = None
+bow_vectorizer = None
 svm_model = None
+nb_model = None
+lr_model = None
+complement_nb_model = None
 bert_predictor = None
 preprocessor = None
+deep_preprocessor = None
 DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 TEXT_COLUMN_CANDIDATES = ['text', 'review', 'comment', 'content', 'sentence', 'reviews']
 LABEL_COLUMN_CANDIDATES = ['label', 'labels', 'sentiment', 'polarity']
@@ -46,7 +52,8 @@ LABEL_COLUMN_CANDIDATES = ['label', 'labels', 'sentiment', 'polarity']
 
 def load_models():
     """加载已训练模型。"""
-    global textcnn_model, bilstm_model, tfidf_vectorizer, svm_model, bert_predictor, preprocessor
+    global textcnn_model, bilstm_model, tfidf_vectorizer, bow_vectorizer, svm_model
+    global nb_model, lr_model, complement_nb_model, bert_predictor, preprocessor, deep_preprocessor
 
     print("[INFO] 正在加载模型...")
 
@@ -56,24 +63,60 @@ def load_models():
         preprocessor_path = os.path.join(MODELS_DIR, 'preprocessor.pkl')
         if os.path.exists(preprocessor_path):
             preprocessor.load(preprocessor_path)
+            deep_preprocessor_path = os.path.join(MODELS_DIR, 'deep_preprocessor.pkl')
+            if os.path.exists(deep_preprocessor_path):
+                deep_preprocessor = text_preprocessing.build_deep_learning_preprocessor()
+                deep_preprocessor.load(deep_preprocessor_path)
+            else:
+                deep_preprocessor = preprocessor
         else:
             preprocessor.stopwords = text_preprocessing.load_stopwords()
+            deep_preprocessor = preprocessor
         print("[OK] 预处理器加载完成")
     except Exception as e:
         print(f"[WARN] 预处理器加载失败: {e}")
 
     try:
         svm_path = os.path.join(MODELS_DIR, 'SVM_(TF-IDF).pkl')
+        nb_path = os.path.join(MODELS_DIR, 'Naive_Bayes_(BoW).pkl')
+        lr_path = os.path.join(MODELS_DIR, 'Logistic_Regression_(TF-IDF).pkl')
+        complement_nb_path = os.path.join(MODELS_DIR, 'Complement_NB_(BoW).pkl')
         tfidf_path = os.path.join(MODELS_DIR, 'tfidf_vectorizer.pkl')
+        bow_path = os.path.join(MODELS_DIR, 'bow_vectorizer.pkl')
+        legacy_nb_path = os.path.join(MODELS_DIR, 'Naive_Bayes_(TF-IDF).pkl')
+        legacy_complement_nb_path = os.path.join(MODELS_DIR, 'Complement_NB_(TF-IDF).pkl')
         if os.path.exists(svm_path):
             with open(svm_path, 'rb') as f:
                 svm_data = pickle.load(f)
             svm_model = svm_data.get('model')
             print("[OK] SVM 模型加载完成")
+        if not os.path.exists(nb_path) and os.path.exists(legacy_nb_path):
+            nb_path = legacy_nb_path
+        if os.path.exists(nb_path):
+            with open(nb_path, 'rb') as f:
+                nb_data = pickle.load(f)
+            nb_model = nb_data.get('model')
+            print("[OK] Naive Bayes 模型加载完成")
+        if os.path.exists(lr_path):
+            with open(lr_path, 'rb') as f:
+                lr_data = pickle.load(f)
+            lr_model = lr_data.get('model')
+            print("[OK] Logistic Regression 模型加载完成")
+        if not os.path.exists(complement_nb_path) and os.path.exists(legacy_complement_nb_path):
+            complement_nb_path = legacy_complement_nb_path
+        if os.path.exists(complement_nb_path):
+            with open(complement_nb_path, 'rb') as f:
+                complement_nb_data = pickle.load(f)
+            complement_nb_model = complement_nb_data.get('model')
+            print("[OK] Complement NB 模型加载完成")
         if os.path.exists(tfidf_path):
             with open(tfidf_path, 'rb') as f:
                 tfidf_data = pickle.load(f)
             tfidf_vectorizer = tfidf_data.get('tfidf')
+        if os.path.exists(bow_path):
+            with open(bow_path, 'rb') as f:
+                bow_data = pickle.load(f)
+            bow_vectorizer = bow_data.get('bow')
     except Exception as e:
         print(f"[WARN] 传统模型加载失败: {e}")
 
@@ -102,10 +145,14 @@ def load_models():
                 x = self.dropout(x)
                 return self.fc(x).squeeze(1)
 
+        from deep_learning.models import TextCNN as RuntimeTextCNN
         textcnn_path = os.path.join(MODELS_DIR, 'textcnn.pt')
-        if os.path.exists(textcnn_path) and preprocessor is not None:
-            vocab_size = len(preprocessor.vocab)
-            textcnn_model = TextCNN(vocab_size)
+        if os.path.exists(textcnn_path) and deep_preprocessor is not None:
+            vocab_size = len(deep_preprocessor.vocab)
+            textcnn_model = RuntimeTextCNN(
+                vocab_size, embed_dim=256, num_filters=128,
+                filter_sizes=(2, 3, 4, 5), dropout=0.4
+            )
             checkpoint = torch.load(textcnn_path, map_location=DEVICE, weights_only=False)
             textcnn_model.load_state_dict(checkpoint['model_state'])
             textcnn_model.to(DEVICE)
@@ -137,10 +184,14 @@ def load_models():
                     hidden = hidden[-1]
                 return self.fc(self.dropout(hidden)).squeeze(1)
 
+        from deep_learning.models import BiLSTM as RuntimeBiLSTM
         bilstm_path = os.path.join(MODELS_DIR, 'bilstm.pt')
-        if os.path.exists(bilstm_path) and preprocessor is not None:
-            vocab_size = len(preprocessor.vocab)
-            bilstm_model = BiLSTM(vocab_size)
+        if os.path.exists(bilstm_path) and deep_preprocessor is not None:
+            vocab_size = len(deep_preprocessor.vocab)
+            bilstm_model = RuntimeBiLSTM(
+                vocab_size, embed_dim=256, hidden_dim=160,
+                num_layers=2, dropout=0.35, bidirectional=True
+            )
             checkpoint = torch.load(bilstm_path, map_location=DEVICE, weights_only=False)
             bilstm_model.load_state_dict(checkpoint['model_state'])
             bilstm_model.to(DEVICE)
@@ -161,10 +212,20 @@ def load_models():
     print(f"[INFO] 模型加载完成，当前设备: {DEVICE}")
 
 
-def _prepare_text(text):
+def _prepare_text(text, for_deep_model=False):
     import text_preprocessing
     clean_text_str = text_preprocessing.clean_text(text)
-    words = text_preprocessing.tokenize_and_filter(clean_text_str, preprocessor.stopwords)
+    active_preprocessor = deep_preprocessor if for_deep_model and deep_preprocessor is not None else preprocessor
+    if active_preprocessor is None:
+        return clean_text_str, []
+    words = text_preprocessing.tokenize_and_filter(
+        clean_text_str,
+        active_preprocessor.stopwords,
+        use_stopwords=getattr(active_preprocessor, 'use_stopwords', True),
+        keep_tokens=getattr(active_preprocessor, 'keep_tokens', None),
+        min_token_len=getattr(active_preprocessor, 'min_token_len', 2),
+        allow_single_chars=getattr(active_preprocessor, 'allow_single_chars', None)
+    )
     return clean_text_str, words
 
 
@@ -188,13 +249,47 @@ def predict_svm(text):
         return None, None, str(e)
 
 
-def predict_textcnn(text):
-    if textcnn_model is None or preprocessor is None:
-        return None, None, "TextCNN 模型未加载"
+def predict_traditional_model(text, model, vectorizer, model_name):
+    if model is None or vectorizer is None or preprocessor is None:
+        return None, None, f"{model_name} 模型未加载"
     try:
         _, words = _prepare_text(text)
-        seq = preprocessor.text_to_sequence(words)
-        seq = preprocessor.pad_sequence(seq, max_len=100)
+        processed_text = ' '.join(words)
+        x = vectorizer.transform([processed_text])
+        pred = model.predict(x)[0]
+        if hasattr(model, 'predict_proba'):
+            prob = model.predict_proba(x)[0][1]
+        elif hasattr(model, 'decision_function'):
+            score = float(model.decision_function(x)[0])
+            prob = 1.0 / (1.0 + np.exp(-score))
+        else:
+            prob = float(pred)
+        return int(pred), float(prob), None
+    except Exception as e:
+        return None, None, str(e)
+
+
+def predict_nb(text):
+    vectorizer = bow_vectorizer if bow_vectorizer is not None else tfidf_vectorizer
+    return predict_traditional_model(text, nb_model, vectorizer, "Naive Bayes")
+
+
+def predict_lr(text):
+    return predict_traditional_model(text, lr_model, tfidf_vectorizer, "Logistic Regression")
+
+
+def predict_complement_nb(text):
+    vectorizer = bow_vectorizer if bow_vectorizer is not None else tfidf_vectorizer
+    return predict_traditional_model(text, complement_nb_model, vectorizer, "Complement NB")
+
+
+def predict_textcnn(text):
+    if textcnn_model is None or deep_preprocessor is None:
+        return None, None, "TextCNN 模型未加载"
+    try:
+        _, words = _prepare_text(text, for_deep_model=True)
+        seq = deep_preprocessor.text_to_sequence(words)
+        seq = deep_preprocessor.pad_sequence(seq, max_len=100)
         tensor = torch.tensor([seq], dtype=torch.long).to(DEVICE)
         with torch.no_grad():
             logits = textcnn_model(tensor)
@@ -206,12 +301,12 @@ def predict_textcnn(text):
 
 
 def predict_bilstm(text):
-    if bilstm_model is None or preprocessor is None:
+    if bilstm_model is None or deep_preprocessor is None:
         return None, None, "BiLSTM 模型未加载"
     try:
-        _, words = _prepare_text(text)
-        seq = preprocessor.text_to_sequence(words)
-        seq = preprocessor.pad_sequence(seq, max_len=100)
+        _, words = _prepare_text(text, for_deep_model=True)
+        seq = deep_preprocessor.text_to_sequence(words)
+        seq = deep_preprocessor.pad_sequence(seq, max_len=100)
         tensor = torch.tensor([seq], dtype=torch.long).to(DEVICE)
         with torch.no_grad():
             logits = bilstm_model(tensor)
@@ -241,6 +336,36 @@ def predict_all_models(text, model_type='all'):
         if pred is not None:
             model_results.append({
                 'model': 'SVM (TF-IDF)',
+                'pred': pred,
+                'prob': prob,
+                'label': '积极' if pred == 1 else '消极'
+            })
+
+    if model_type in ['all', 'lr']:
+        pred, prob, _ = predict_lr(text)
+        if pred is not None:
+            model_results.append({
+                'model': 'Logistic Regression (TF-IDF)',
+                'pred': pred,
+                'prob': prob,
+                'label': '积极' if pred == 1 else '消极'
+            })
+
+    if model_type in ['all', 'nb']:
+        pred, prob, _ = predict_nb(text)
+        if pred is not None:
+            model_results.append({
+                'model': 'Naive Bayes (BoW)',
+                'pred': pred,
+                'prob': prob,
+                'label': '积极' if pred == 1 else '消极'
+            })
+
+    if model_type in ['all', 'cnb']:
+        pred, prob, _ = predict_complement_nb(text)
+        if pred is not None:
+            model_results.append({
+                'model': 'Complement NB (BoW)',
                 'pred': pred,
                 'prob': prob,
                 'label': '积极' if pred == 1 else '消极'
@@ -488,6 +613,71 @@ def load_dataset_summary():
     return summary
 
 
+def _safe_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_percent(value):
+    number = _safe_float(value)
+    if number is None:
+        return None
+    return round(number * 100, 2)
+
+
+def build_metrics_lookup(comparison_records):
+    lookup = {}
+    for row in comparison_records:
+        model_name = row.get('模型') or row.get('model')
+        if not model_name:
+            continue
+        lookup[str(model_name)] = {
+            'accuracy_pct': _to_percent(row.get('准确率', row.get('accuracy'))),
+            'precision_pct': _to_percent(row.get('精确率', row.get('precision'))),
+            'recall_pct': _to_percent(row.get('召回率', row.get('recall'))),
+            'f1_pct': _to_percent(row.get('F1分数', row.get('f1'))),
+        }
+    return lookup
+
+
+def attach_metrics_to_model_params(model_params, comparison_records):
+    metrics_lookup = build_metrics_lookup(comparison_records)
+    enriched_rows = []
+
+    for row in model_params:
+        merged = dict(row)
+        merged.update({
+            'accuracy_pct': None,
+            'precision_pct': None,
+            'recall_pct': None,
+            'f1_pct': None,
+        })
+        merged.update(metrics_lookup.get(row['model'], {}))
+        enriched_rows.append(merged)
+
+    return enriched_rows
+
+
+def export_model_metrics_summary(model_params, save_path):
+    if not model_params:
+        return
+
+    rows = []
+    for row in model_params:
+        rows.append({
+            'Model': row.get('model', ''),
+            'Category': row.get('category', ''),
+            'Accuracy(%)': row.get('accuracy_pct'),
+            'Precision(%)': row.get('precision_pct'),
+            'Recall(%)': row.get('recall_pct'),
+            'F1-score(%)': row.get('f1_pct'),
+        })
+
+    pd.DataFrame(rows).to_csv(save_path, index=False, encoding='utf-8-sig')
+
+
 def load_showcase_payload():
     comparison = load_csv_records(os.path.join(EVAL_DIR, 'model_comparison.csv'))
     traditional = load_csv_records(os.path.join(MODELS_DIR, 'traditional_ml_results.csv'))
@@ -495,92 +685,84 @@ def load_showcase_payload():
     bert = load_csv_records(os.path.join(MODELS_DIR, 'bert_results.csv'))
     dataset = load_dataset_summary()
 
-    tasks = [
+    model_params = [
         {
-            'name': '文本预处理',
-            'progress': 100 if dataset['train'] and os.path.exists(os.path.join(MODELS_DIR, 'preprocessor.pkl')) else 0,
-            'summary': '完成真实数据加载、清洗、分词、停用词过滤、词表构建和数据集切分。',
-            'evidence': 'preprocessing/text_preprocessing.py, data/train.csv, models/preprocessor.pkl',
+            'model': 'SVM (TF-IDF)',
+            'category': '传统机器学习',
+            'feature': 'TF-IDF',
+            'architecture': 'TfidfVectorizer + LinearSVC',
+            'params': 'max_features=5000; ngram_range=(1,2); min_df=2; sublinear_tf=True; C=1.0; max_iter=2000',
         },
         {
-            'name': '传统机器学习',
-            'progress': 100 if traditional else 0,
-            'summary': '实现 TF-IDF + SVM / 朴素贝叶斯 / 逻辑回归，并输出混淆矩阵和 ROC 图。',
-            'evidence': 'traditional_ml/models.py, models/traditional_ml_results.csv',
+            'model': 'Logistic Regression (TF-IDF)',
+            'category': '传统机器学习',
+            'feature': 'TF-IDF',
+            'architecture': 'TfidfVectorizer + LogisticRegression',
+            'params': 'max_features=5000; ngram_range=(1,2); min_df=2; sublinear_tf=True; C=1.0; max_iter=1000',
         },
         {
-            'name': '深度学习模型',
-            'progress': 100 if deep else 0,
-            'summary': '实现 TextCNN 与 BiLSTM，使用统一训练器完成训练、早停和结果保存。',
-            'evidence': 'deep_learning/models.py, models/deep_learning_results.csv',
+            'model': 'Naive Bayes (BoW)',
+            'category': '传统机器学习',
+            'feature': 'BoW',
+            'architecture': 'CountVectorizer + MultinomialNB',
+            'params': 'max_features=5000; ngram_range=(1,2); min_df=2; alpha=0.1',
         },
         {
-            'name': 'BERT 微调',
-            'progress': 100 if bert else 0,
-            'summary': '接入 bert-base-chinese，支持本地模型优先、微调训练与已保存模型评估。',
-            'evidence': 'deep_learning/bert_model.py, models/bert_sentiment/',
+            'model': 'Complement NB (BoW)',
+            'category': '传统机器学习',
+            'feature': 'BoW',
+            'architecture': 'CountVectorizer + ComplementNB',
+            'params': 'max_features=5000; ngram_range=(1,2); min_df=2; alpha=0.1',
         },
         {
-            'name': '评估可视化',
-            'progress': 100 if comparison else 0,
-            'summary': '汇总所有模型结果，输出柱状图、雷达图、词云和文本分析报告。',
-            'evidence': 'evaluation/evaluation.py, evaluation/model_comparison.csv',
+            'model': 'TextCNN',
+            'category': '深度学习',
+            'feature': '词表索引序列',
+            'architecture': 'Embedding + Conv1D + MaxPool + FC',
+            'params': 'embed_dim=128; num_filters=128; filter_sizes=(2,3,4,5); dropout=0.5; lr=1e-3; epochs=15; batch_size=64; max_len=100',
         },
         {
-            'name': 'Web 部署',
-            'progress': 100 if os.path.exists(os.path.join(BASE_DIR, 'app.py')) else 0,
-            'summary': '实现单条预测、批量分析、对象综合分析、文件上传和成果展示页面。',
-            'evidence': 'web/app.py, /api/predict, /api/batch_predict, /api/object_analyze',
+            'model': 'BiLSTM',
+            'category': '深度学习',
+            'feature': '词表索引序列',
+            'architecture': 'Embedding + BiLSTM + FC',
+            'params': 'embed_dim=128; hidden_dim=128; num_layers=2; bidirectional=True; dropout=0.5; lr=1e-3; epochs=15; batch_size=64; max_len=100',
+        },
+        {
+            'model': 'BERT-base-Chinese',
+            'category': '预训练模型',
+            'feature': 'BERT tokenizer 编码',
+            'architecture': 'BertTokenizer + BertForSequenceClassification',
+            'params': 'model_name=bert-base-chinese; lr=2e-5; epochs=2; batch_size=16; max_len=128; warmup_ratio=0.1',
         },
     ]
 
     assets = [
-        {'label': '模型对比柱状图', 'url': '/assets/evaluation/model_comparison_bar.png'},
-        {'label': '模型雷达图', 'url': '/assets/evaluation/model_comparison_radar.png'},
         {'label': '积极词云', 'url': '/assets/evaluation/wordcloud_positive.png'},
         {'label': '消极词云', 'url': '/assets/evaluation/wordcloud_negative.png'},
-        {'label': 'TextCNN 训练曲线', 'url': '/assets/models/textcnn_training_curve.png'},
-        {'label': 'BiLSTM 训练曲线', 'url': '/assets/models/bilstm_training_curve.png'},
-        {'label': 'BERT 训练曲线', 'url': '/assets/models/bert_training_curve.png'},
+        {'label': 'SVM 混淆矩阵', 'url': '/assets/models/cm_SVM_TF-IDF.png'},
+        {'label': 'Logistic Regression 混淆矩阵', 'url': '/assets/models/cm_Logistic_Regression_TF-IDF.png'},
+        {'label': 'Naive Bayes 混淆矩阵', 'url': '/assets/models/cm_Naive_Bayes_BoW.png'},
+        {'label': 'Complement NB 混淆矩阵', 'url': '/assets/models/cm_Complement_NB_BoW.png'},
+        {'label': 'TextCNN 混淆矩阵', 'url': '/assets/models/textcnn_cm.png'},
+        {'label': 'BiLSTM 混淆矩阵', 'url': '/assets/models/bilstm_cm.png'},
+        {'label': 'BERT 混淆矩阵', 'url': '/assets/models/bert_cm.png'},
     ]
 
-    demo_files = []
-    if os.path.isdir(DEMO_DIR):
-        for name in sorted(os.listdir(DEMO_DIR)):
-            path = os.path.join(DEMO_DIR, name)
-            if os.path.isfile(path):
-                demo_files.append({
-                    'name': name,
-                    'size_kb': round(os.path.getsize(path) / 1024, 1),
-                    'url': f'/assets/demo/{name}',
-                })
-            else:
-                for child in sorted(os.listdir(path)):
-                    child_path = os.path.join(path, child)
-                    if os.path.isfile(child_path):
-                        demo_files.append({
-                            'name': f'{name}/{child}',
-                            'size_kb': round(os.path.getsize(child_path) / 1024, 1),
-                            'url': f'/assets/demo/{name}/{child}',
-                        })
+    model_params = attach_metrics_to_model_params(model_params, comparison)
+    export_model_metrics_summary(
+        model_params,
+        os.path.join(EVAL_DIR, 'model_metrics_summary.csv')
+    )
 
-    completion = round(sum(task['progress'] for task in tasks) / max(len(tasks), 1), 1)
     return {
         'dataset': dataset,
         'comparison': comparison,
         'traditional': traditional,
         'deep': deep,
         'bert': bert,
-        'tasks': tasks,
+        'model_params': model_params,
         'assets': assets,
-        'demo_files': demo_files,
-        'completion': completion,
-        'highlights': [
-            '统一主流程入口，支持分步训练与一键运行。',
-            'Web 端支持单条、批量、对象级三种展示模式。',
-            '现已支持 TXT / CSV / Excel 拖拽或按钮上传。',
-            '展示页可直接用于答辩录屏，串联指标、图表和功能完成度。',
-        ],
     }
 
 
@@ -930,6 +1112,7 @@ HTML_TEMPLATE = r'''
             display: flex;
             gap: 12px;
             flex-wrap: wrap;
+            margin-top: 18px;
         }
 
         .btn {
@@ -1273,6 +1456,9 @@ HTML_TEMPLATE = r'''
                                 <select id="singleModel">
                                     <option value="all">集成预测</option>
                                     <option value="svm">SVM + TF-IDF</option>
+                                    <option value="lr">Logistic Regression + TF-IDF</option>
+                                    <option value="nb">Naive Bayes + BoW</option>
+                                    <option value="cnb">Complement NB + BoW</option>
                                     <option value="textcnn">TextCNN</option>
                                     <option value="bilstm">BiLSTM</option>
                                     <option value="bert">BERT</option>
@@ -1311,6 +1497,9 @@ HTML_TEMPLATE = r'''
                                 <select id="batchModel">
                                     <option value="all">集成预测</option>
                                     <option value="svm">SVM + TF-IDF</option>
+                                    <option value="lr">Logistic Regression + TF-IDF</option>
+                                    <option value="nb">Naive Bayes + BoW</option>
+                                    <option value="cnb">Complement NB + BoW</option>
                                     <option value="textcnn">TextCNN</option>
                                     <option value="bilstm">BiLSTM</option>
                                     <option value="bert">BERT</option>
@@ -1369,6 +1558,9 @@ HTML_TEMPLATE = r'''
                                 <select id="objectModel">
                                     <option value="all">集成预测</option>
                                     <option value="svm">SVM + TF-IDF</option>
+                                    <option value="lr">Logistic Regression + TF-IDF</option>
+                                    <option value="nb">Naive Bayes + BoW</option>
+                                    <option value="cnb">Complement NB + BoW</option>
                                     <option value="textcnn">TextCNN</option>
                                     <option value="bilstm">BiLSTM</option>
                                     <option value="bert">BERT</option>
@@ -1928,7 +2120,7 @@ SHOWCASE_TEMPLATE = r'''
         }
 
         .metric-card .v {
-            font-size: 32px;
+            font-size: 30px;
             font-weight: 900;
         }
 
@@ -1941,7 +2133,7 @@ SHOWCASE_TEMPLATE = r'''
         .layout {
             margin-top: 22px;
             display: grid;
-            grid-template-columns: 1.2fr 0.8fr;
+            grid-template-columns: 1.05fr 0.95fr;
             gap: 18px;
         }
 
@@ -1954,52 +2146,50 @@ SHOWCASE_TEMPLATE = r'''
             font-size: 24px;
         }
 
-        .panel p, .panel li, .panel td, .panel th {
-            font-size: 14px;
-            line-height: 1.7;
-        }
-
         .muted {
             color: var(--muted);
         }
 
-        .progress-list {
+        .showcase-chart {
+            border: 1px solid var(--line);
+            border-radius: 20px;
+            background: #fff;
+            padding: 14px;
+        }
+
+        .showcase-chart img {
+            display: block;
+            width: 100%;
+            border-radius: 14px;
+            border: 1px solid rgba(31,41,55,0.08);
+            background: #faf6ef;
+        }
+
+        .asset-grid {
             display: grid;
             gap: 14px;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
         }
 
-        .progress-item {
+        .asset-card {
             border: 1px solid var(--line);
-            border-radius: 18px;
+            border-radius: 20px;
             background: #fff;
-            padding: 16px;
+            padding: 14px;
         }
 
-        .progress-head {
-            display: flex;
-            justify-content: space-between;
-            gap: 12px;
-            align-items: center;
-            margin-bottom: 10px;
-        }
-
-        .progress-head strong {
-            font-size: 16px;
-        }
-
-        .progress-bar {
-            height: 10px;
-            border-radius: 999px;
-            background: #efe9df;
-            overflow: hidden;
-            margin-bottom: 10px;
-        }
-
-        .progress-bar span {
+        .asset-card strong {
             display: block;
-            height: 100%;
-            border-radius: 999px;
-            background: linear-gradient(90deg, var(--accent), var(--green));
+            margin-bottom: 10px;
+            font-size: 14px;
+        }
+
+        .asset-card img {
+            display: block;
+            width: 100%;
+            border-radius: 14px;
+            border: 1px solid rgba(31,41,55,0.08);
+            background: #faf6ef;
         }
 
         .table-wrap {
@@ -2018,74 +2208,22 @@ SHOWCASE_TEMPLATE = r'''
             padding: 12px 14px;
             border-bottom: 1px solid rgba(31,41,55,0.08);
             text-align: left;
-            white-space: nowrap;
+            vertical-align: top;
         }
 
         th {
             background: #fbf7f1;
             font-size: 13px;
             color: var(--muted);
+            white-space: nowrap;
         }
 
-        .asset-grid, .demo-grid, .highlight-list {
-            display: grid;
-            gap: 14px;
-        }
-
-        .asset-grid {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-
-        .asset-card {
-            border: 1px solid var(--line);
-            border-radius: 20px;
-            background: #fff;
-            padding: 14px;
-        }
-
-        .asset-card img {
-            display: block;
-            width: 100%;
-            border-radius: 14px;
-            border: 1px solid rgba(31,41,55,0.08);
-            background: #faf6ef;
-        }
-
-        .asset-card strong {
-            display: block;
-            margin-bottom: 10px;
-        }
-
-        .demo-grid {
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-        }
-
-        .demo-file {
-            background: #fff;
-            border: 1px solid var(--line);
-            border-radius: 18px;
-            padding: 16px;
-        }
-
-        .demo-file a {
-            color: var(--accent-deep);
-            text-decoration: none;
-            font-weight: 700;
-        }
-
-        .highlight-list {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-
-        .highlight {
-            background: #fff;
-            border: 1px solid var(--line);
-            border-radius: 18px;
-            padding: 16px;
+        td:last-child {
+            min-width: 320px;
         }
 
         @media (max-width: 1080px) {
-            .metrics, .layout, .asset-grid, .demo-grid, .highlight-list {
+            .metrics, .layout, .asset-grid {
                 grid-template-columns: 1fr;
             }
             h1 { font-size: 34px; }
@@ -2097,7 +2235,7 @@ SHOWCASE_TEMPLATE = r'''
         <section class="hero">
             <div class="eyebrow">Course Project Showcase</div>
             <h1>中文情感分析课设成果展示页</h1>
-            <p>这个页面用于答辩录屏与成果汇报，直接汇总数据规模、模型效果、目标完成度、功能实现路径和可视化结果。内容读取当前仓库中的训练产物与评估文件，不依赖手工截图。</p>
+            <p>该页面用于答辩录屏与成果汇报，集中展示模型性能对比、全部模型参数配置，以及词云和混淆矩阵等核心可视化结果。</p>
             <div class="hero-actions">
                 <a class="btn primary" href="/">返回分析工作台</a>
                 <a class="btn" href="/assets/evaluation/model_comparison_bar.png" target="_blank">打开模型柱状图</a>
@@ -2108,35 +2246,23 @@ SHOWCASE_TEMPLATE = r'''
 
         <div class="layout">
             <section class="panel">
-                <h2>目标完成度</h2>
-                <div id="progressList" class="progress-list"></div>
+                <h2>模型性能对比图</h2>
+                <div class="showcase-chart">
+                    <a href="/assets/evaluation/model_comparison_bar.png" target="_blank">
+                        <img src="/assets/evaluation/model_comparison_bar.png" alt="模型性能对比图">
+                    </a>
+                    <p class="muted">展示当前各模型在统一评估结果下的性能差异，可直接用于答辩讲解不同方法的优劣。</p>
+                </div>
             </section>
             <section class="panel">
-                <h2>答辩讲述重点</h2>
-                <div id="highlightList" class="highlight-list"></div>
-            </section>
-        </div>
-
-        <div class="layout">
-            <section class="panel">
-                <h2>模型结果总览</h2>
-                <div id="modelTable" class="table-wrap"></div>
-            </section>
-            <section class="panel">
-                <h2>数据集状态</h2>
-                <div id="datasetInfo" class="muted"></div>
+                <h2>全部模型参数表</h2>
+                <div id="paramTable" class="table-wrap"></div>
             </section>
         </div>
 
         <section class="panel" style="margin-top:18px;">
-            <h2>可视化产物</h2>
+            <h2>可视化产物：词云与混淆矩阵</h2>
             <div id="assetGrid" class="asset-grid"></div>
-        </section>
-
-        <section class="panel" style="margin-top:18px;">
-            <h2>演示文件下载</h2>
-            <p class="muted">这些文件可直接用于展示上传功能。TXT 采用空行分隔评论，CSV/Excel 使用标准文本列。</p>
-            <div id="demoGrid" class="demo-grid"></div>
         </section>
     </div>
 
@@ -2152,15 +2278,22 @@ SHOWCASE_TEMPLATE = r'''
             return `${(num * 100).toFixed(2)}%`;
         }
 
+        function showMetric(value) {
+            if (value === null || value === undefined || value === '') {
+                return '-';
+            }
+            return `${Number(value).toFixed(2)}%`;
+        }
+
         fetch('/api/showcase_data')
             .then(response => response.json())
             .then(data => {
+                const best = data.comparison[0] || {};
+                const bestAcc = (data.comparison || []).reduce((top, row) => {
+                    return Number(row.准确率 || 0) > Number(top.准确率 || 0) ? row : top;
+                }, {});
+
                 document.getElementById('heroMetrics').innerHTML = `
-                    <div class="metric-card">
-                        <div class="k">总体完成度</div>
-                        <div class="v">${data.completion}%</div>
-                        <div class="s">按关键目标自动汇总</div>
-                    </div>
                     <div class="metric-card">
                         <div class="k">数据总量</div>
                         <div class="v">${data.dataset.total}</div>
@@ -2168,73 +2301,52 @@ SHOWCASE_TEMPLATE = r'''
                     </div>
                     <div class="metric-card">
                         <div class="k">模型数量</div>
-                        <div class="v">${data.comparison.length}</div>
-                        <div class="s">传统模型、深度学习、BERT</div>
+                        <div class="v">${data.model_params.length}</div>
+                        <div class="s">传统模型、深度学习模型、BERT</div>
                     </div>
                     <div class="metric-card">
                         <div class="k">最佳模型</div>
-                        <div class="v">${escapeHtml((data.comparison[0] || {}).模型 || '-')}</div>
-                        <div class="s">F1 ${(Number((data.comparison[0] || {}).F1分数 || 0)).toFixed(4)}</div>
+                        <div class="v">${escapeHtml(best.模型 || '-')}</div>
+                        <div class="s">F1 ${(Number(best.F1分数 || 0)).toFixed(4)}</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="k">最高准确率</div>
+                        <div class="v">${toPercent(bestAcc.准确率 || 0)}</div>
+                        <div class="s">${escapeHtml(bestAcc.模型 || '统一评估结果')}</div>
                     </div>
                 `;
 
-                document.getElementById('progressList').innerHTML = data.tasks.map(task => `
-                    <div class="progress-item">
-                        <div class="progress-head">
-                            <strong>${escapeHtml(task.name)}</strong>
-                            <span>${task.progress}%</span>
-                        </div>
-                        <div class="progress-bar"><span style="width:${task.progress}%;"></span></div>
-                        <div>${escapeHtml(task.summary)}</div>
-                        <div class="muted">实现依据：${escapeHtml(task.evidence)}</div>
-                    </div>
-                `).join('');
-
-                document.getElementById('highlightList').innerHTML = data.highlights.map(item => `
-                    <div class="highlight">${escapeHtml(item)}</div>
-                `).join('');
-
-                const tableRows = data.comparison.map(row => `
+                const paramRows = data.model_params.map(row => `
                     <tr>
-                        <td>${escapeHtml(row.模型)}</td>
-                        <td>${escapeHtml(row.类型)}</td>
-                        <td>${Number(row.准确率 || 0).toFixed(4)}</td>
-                        <td>${Number(row.精确率 || 0).toFixed(4)}</td>
-                        <td>${Number(row.召回率 || 0).toFixed(4)}</td>
-                        <td>${Number(row.F1分数 || 0).toFixed(4)}</td>
-                        <td>${Number(row.AUC || 0).toFixed(4)}</td>
+                        <td>${escapeHtml(row.model)}</td>
+                        <td>${escapeHtml(row.category)}</td>
+                        <td>${escapeHtml(row.feature)}</td>
+                        <td>${escapeHtml(row.architecture)}</td>
+                        <td>${escapeHtml(row.params)}</td>
+                        <td>${showMetric(row.accuracy_pct)}</td>
+                        <td>${showMetric(row.precision_pct)}</td>
+                        <td>${showMetric(row.recall_pct)}</td>
+                        <td>${showMetric(row.f1_pct)}</td>
                     </tr>
                 `).join('');
 
-                document.getElementById('modelTable').innerHTML = `
+                document.getElementById('paramTable').innerHTML = `
                     <table>
                         <thead>
                             <tr>
                                 <th>模型</th>
-                                <th>类型</th>
-                                <th>Accuracy</th>
-                                <th>Precision</th>
-                                <th>Recall</th>
-                                <th>F1</th>
-                                <th>AUC</th>
+                                <th>类别</th>
+                                <th>输入特征</th>
+                                <th>结构 / 分类器</th>
+                                <th>关键参数</th>
+                                <th>Accuracy(%)</th>
+                                <th>Precision(%)</th>
+                                <th>Recall(%)</th>
+                                <th>F1-score(%)</th>
                             </tr>
                         </thead>
-                        <tbody>${tableRows}</tbody>
+                        <tbody>${paramRows}</tbody>
                     </table>
-                `;
-
-                const trainPos = data.dataset.train_labels['1'] || 0;
-                const trainNeg = data.dataset.train_labels['0'] || 0;
-                const valPos = data.dataset.val_labels['1'] || 0;
-                const valNeg = data.dataset.val_labels['0'] || 0;
-                const testPos = data.dataset.test_labels['1'] || 0;
-                const testNeg = data.dataset.test_labels['0'] || 0;
-                document.getElementById('datasetInfo').innerHTML = `
-                    <p>当前项目使用真实酒店评论数据集，并已完成训练 / 验证 / 测试切分。</p>
-                    <p>训练集：${data.dataset.train} 条，正向 ${trainPos}，负向 ${trainNeg}</p>
-                    <p>验证集：${data.dataset.val} 条，正向 ${valPos}，负向 ${valNeg}</p>
-                    <p>测试集：${data.dataset.test} 条，正向 ${testPos}，负向 ${testNeg}</p>
-                    <p>说明：当前数据集正向样本占比较高，因此答辩时建议重点讲 F1、Recall 和 AUC，而不仅是 Accuracy。</p>
                 `;
 
                 document.getElementById('assetGrid').innerHTML = data.assets.map(item => `
@@ -2243,13 +2355,6 @@ SHOWCASE_TEMPLATE = r'''
                         <a href="${item.url}" target="_blank"><img src="${item.url}" alt="${escapeHtml(item.label)}"></a>
                     </div>
                 `).join('');
-
-                document.getElementById('demoGrid').innerHTML = data.demo_files.map(item => `
-                    <div class="demo-file">
-                        <a href="${item.url}" target="_blank">${escapeHtml(item.name)}</a>
-                        <div class="muted" style="margin-top:8px;">约 ${item.size_kb} KB</div>
-                    </div>
-                `).join('') || '<div class="muted">当前未找到演示文件。</div>';
             });
     </script>
 </body>

@@ -370,98 +370,29 @@ def plot_bert_training_curve(history, save_path=None):
     plt.close()
 
 
+def plot_bert_confusion_matrix(labels, preds, save_path=None):
+    """绘制BERT混淆矩阵"""
+    cm = confusion_matrix(labels, preds)
+    plt.figure(figsize=(6, 5))
+    sns.heatmap(
+        cm,
+        annot=True,
+        fmt='d',
+        cmap='YlOrBr',
+        cbar=False,
+        xticklabels=['Negative', 'Positive'],
+        yticklabels=['Negative', 'Positive']
+    )
+    plt.title('BERT - Confusion Matrix')
+    plt.xlabel('Predicted Label')
+    plt.ylabel('True Label')
+    plt.tight_layout()
+    if save_path:
+        plt.savefig(save_path, dpi=150, bbox_inches='tight')
+        print(f"[OK] BERT混淆矩阵已保存: {save_path}")
+    plt.close()
+
+
 # ==================== 主函数 ====================
 if __name__ == '__main__':
-    import sys
-    sys.path.insert(0, os.path.join(BASE_DIR, '..'))
-    from preprocessing.text_preprocessing import (
-        generate_synthetic_data, split_data, DATA_DIR
-    )
-
-    print("\n" + "=" * 60)
-    print("Step 3.5: BERT微调模型训练")
-    print("=" * 60)
-    print("提示: BERT模型较大，训练可能需要较长时间（GPU推荐)")
-    print("首次运行会下载bert-base-chinese模型...")
-
-    data_path = os.path.join(DATA_DIR, 'synthetic_reviews.csv')
-    df = generate_synthetic_data(n_samples=8000, save_path=data_path)
-
-    # 由于是模拟数据，BERT训练用较小规模演示
-    # 实际使用时请替换为真实数据集
-    train, val, test = split_data(df)
-
-    print(f"\n数据集: 训练={len(train)} | 验证={len(val)} | 测试={len(test)}")
-
-    # 使用较小的参数演示（正式训练请增大epochs和batch_size）
-    trainer = BertTrainer(
-        model_name='bert-base-chinese',
-        lr=2e-5,
-        epochs=2,       # 演示用，正式训练建议3-5
-        batch_size=16,
-        max_len=128,
-        warmup_ratio=0.1
-    )
-
-    trainer.prepare_data(
-        train['text'].tolist(), train['label'].values,
-        val['text'].tolist(), val['label'].values
-    )
-
-    history, final_metrics = trainer.fit()
-
-    # 保存模型
-    bert_save_path = os.path.join(MODELS_DIR, 'bert_sentiment')
-    trainer.save(bert_save_path)
-
-    # 测试集评估
-    print("\n在测试集上评估...")
-    test_dataset = BertDataset(test['text'].tolist(), test['label'].values,
-                               trainer.tokenizer, 128)
-    test_loader = DataLoader(test_dataset, batch_size=32, shuffle=False)
-
-    all_preds, all_probs, all_labels = [], [], []
-    trainer.model.eval()
-    with torch.no_grad():
-        for batch in test_loader:
-            input_ids = batch['input_ids'].to(DEVICE)
-            attention_mask = batch['attention_mask'].to(DEVICE)
-            labels = batch['labels']
-
-            outputs = trainer.model(input_ids=input_ids, attention_mask=attention_mask)
-            probs = torch.softmax(outputs.logits, dim=1)[:, 1]
-            preds = torch.argmax(outputs.logits, dim=1)
-
-            all_preds.extend(preds.cpu().numpy())
-            all_probs.extend(probs.cpu().numpy())
-            all_labels.extend(labels.numpy())
-
-    test_acc = accuracy_score(all_labels, all_preds)
-    test_f1 = f1_score(all_labels, all_preds)
-    test_auc = roc_auc_score(all_labels, all_probs)
-
-    print(f"\n{'=' * 55}")
-    print(f"BERT 测试集性能:")
-    print(f"  准确率: {test_acc:.4f}")
-    print(f"  F1分数: {test_f1:.4f}")
-    print(f"  AUC: {test_auc:.4f}")
-    print(f"{'=' * 55}")
-
-    # 保存结果
-    results = [{
-        'model': 'BERT-base-Chinese',
-        'accuracy': test_acc,
-        'precision': precision_score(all_labels, all_preds),
-        'recall': recall_score(all_labels, all_preds),
-        'f1': test_f1,
-        'auc': test_auc,
-    }]
-    results_df = pd.DataFrame(results)
-    results_path = os.path.join(MODELS_DIR, 'bert_results.csv')
-    results_df.to_csv(results_path, index=False)
-
-    # 绘制训练曲线
-    plot_bert_training_curve(history,
-        os.path.join(MODELS_DIR, 'bert_training_curve.png'))
-
-    print("\nBERT模型训练完成！")
+    print("该模块已切换为真实数据主流程，请使用: python main.py --step 4")

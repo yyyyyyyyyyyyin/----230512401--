@@ -1,5 +1,5 @@
 """
-传统机器学习模型模块 - TF-IDF + SVM / Naive Bayes
+传统机器学习模型模块 - TF-IDF / BoW + SVM / Naive Bayes
 """
 import os
 import time
@@ -31,12 +31,18 @@ def evaluate_model(y_true, y_pred, y_prob=None, model_name="Model"):
     """计算并打印分类评估指标"""
     results = {
         'model': model_name,
+        # 准确率 Accuracy：预测正确样本 / 全部样本
         'accuracy': accuracy_score(y_true, y_pred),
-        'precision': precision_score(y_true, y_pred, average='binary'),
+        # 精确率 Precision: 预测为正且真实为正 / 所有预测为正的样本。
+        'precision': precision_score(y_true, y_pred, average='binary'),# 仅计算标签为 1 的精确率
+        # 召回率 Recall（查全率）：预测为正且真实为正 / 所有真实为正的样本。
         'recall': recall_score(y_true, y_pred, average='binary'),
+        # F1 分数：精确率和召回率的调和平均数，平衡两个指标。
         'f1': f1_score(y_true, y_pred, average='binary'),
     }
-    if y_prob is not None:
+    
+    if y_prob is not None: # 仅有预测概率时才能计算
+        # 计算 AUC 值并存入 results 字典
         results['auc'] = roc_auc_score(y_true, y_prob)
 
     print(f"\n{'=' * 50}")
@@ -57,6 +63,7 @@ def evaluate_model(y_true, y_pred, y_prob=None, model_name="Model"):
 
 def plot_confusion_matrix(y_true, y_pred, title="Confusion Matrix", save_path=None):
     """绘制混淆矩阵"""
+    # 计算混淆矩阵，返回二维数组 cm
     cm = confusion_matrix(y_true, y_pred)
 
     # 可视化混淆矩阵
@@ -78,6 +85,8 @@ def plot_confusion_matrix(y_true, y_pred, title="Confusion Matrix", save_path=No
 def plot_roc_curve(y_true, y_prob, title="ROC Curve", save_path=None):
     """绘制ROC曲线"""
     fpr, tpr, _ = roc_curve(y_true, y_prob)
+    # 计算 AUC 值：ROC 曲线下面积，取值 0~1。
+    # 越接近 1 代表模型区分正负情感能力越强；0.5 代表模型和随机猜测无区别。
     auc = roc_auc_score(y_true, y_prob)
 
     # 可视化二分类模型的区分能力
@@ -105,15 +114,16 @@ class FeatureExtractor:
     def __init__(self, max_features=5000, ngram_range=(1, 2)):
         self.max_features = max_features
         self.ngram_range = ngram_range
+        # 实例化 TF-IDF 向量化器
         self.tfidf = TfidfVectorizer(
             max_features=max_features,
-            ngram_range=ngram_range, # 同时提取单字、二元词组
+            ngram_range=ngram_range, # 同时提取一、二元词组
             min_df=2, # 忽略出现少于 2 次的词
             max_df=0.95, # 忽略出现超过 95% 文档的词
             sublinear_tf=True # 对词频取对数，降低高频词的权重
         )
 
-        # BoW（词袋模型）向量化器
+        # BoW（词袋模型）向量化器：单纯统计词语出现次数
         self.bow = CountVectorizer(
             max_features=max_features,
             ngram_range=ngram_range,
@@ -161,28 +171,30 @@ class TraditionalMLModels:
     def build_models(self):
         """构建所有传统模型"""
         self.models = {
-            'SVM (TF-IDF)': Pipeline([
+            'SVM (TF-IDF)': Pipeline([ # 完整 Pipeline 流水线
+                # 1、文本向量化
                 ('tfidf', TfidfVectorizer(max_features=5000, ngram_range=(1, 2),
-                                          min_df=2, sublinear_tf=True)),
+                                          min_df=2, sublinear_tf=True)), # 对词频取对数，降低高频词的权重
+                # 2、分类器      正则化系数  最大迭代次数  固定随机种子
                 ('clf', LinearSVC(C=1.0, max_iter=2000, random_state=42))
             ]),
-            'Naive Bayes (TF-IDF)': Pipeline([
-                ('tfidf', TfidfVectorizer(max_features=5000, ngram_range=(1, 2),
-                                          min_df=2, sublinear_tf=True)),
-                ('clf', MultinomialNB(alpha=0.1))
+            'Naive Bayes (BoW)': Pipeline([
+                ('bow', CountVectorizer(max_features=5000, ngram_range=(1, 2),
+                                        min_df=2)),
+                ('clf', MultinomialNB(alpha=0.1)) # 拉普拉斯平滑
             ]),
             'Logistic Regression (TF-IDF)': Pipeline([
                 ('tfidf', TfidfVectorizer(max_features=5000, ngram_range=(1, 2),
                                           min_df=2, sublinear_tf=True)),
                 ('clf', LogisticRegression(C=1.0, max_iter=1000, random_state=42))
             ]),
-            'Complement NB (TF-IDF)': Pipeline([
-                ('tfidf', TfidfVectorizer(max_features=5000, ngram_range=(1, 2),
-                                          min_df=2, sublinear_tf=True)),
+            'Complement NB (BoW)': Pipeline([
+                ('bow', CountVectorizer(max_features=5000, ngram_range=(1, 2),
+                                        min_df=2)),
                 ('clf', ComplementNB(alpha=0.1))
             ]),
         }
-
+                        #      训练文本  训练标签  测试文本  测试标签
     def train_and_evaluate(self, X_train, X_test, y_train, y_test):
         """训练并评估所有模型"""
         self.build_models()
@@ -229,6 +241,7 @@ class TraditionalMLModels:
         print("模型性能汇总")
         print("=" * 60)
         summary_df = pd.DataFrame(all_results)
+        # 按 F1 分数降序排序，效果最好的模型排在表格最上方
         summary_df = summary_df.sort_values('f1', ascending=False)
         print(summary_df[['model', 'accuracy', 'precision', 'recall', 'f1', 'train_time']].to_string(index=False))
 
@@ -246,6 +259,26 @@ class TraditionalMLModels:
             with open(os.path.join(MODELS_DIR, 'tfidf_vectorizer.pkl'), 'wb') as f:
                 pickle.dump({'tfidf': svm_pipeline.named_steps['tfidf']}, f)
             print(f"[OK] TF-IDF向量器已保存: {os.path.join(MODELS_DIR, 'tfidf_vectorizer.pkl')}")
+
+        bow_pipeline = None
+        if 'Naive Bayes (BoW)' in trained_models:
+            bow_pipeline = trained_models['Naive Bayes (BoW)']
+        elif 'Complement NB (BoW)' in trained_models:
+            bow_pipeline = trained_models['Complement NB (BoW)']
+        if bow_pipeline is not None:
+            with open(os.path.join(MODELS_DIR, 'bow_vectorizer.pkl'), 'wb') as f:
+                pickle.dump({'bow': bow_pipeline.named_steps['bow']}, f)
+            print(f"[OK] BoW向量器已保存: {os.path.join(MODELS_DIR, 'bow_vectorizer.pkl')}")
+
+        export_models = {
+            'Naive Bayes (BoW)': 'Naive_Bayes_(BoW)',
+            'Logistic Regression (TF-IDF)': 'Logistic_Regression_(TF-IDF)',
+            'Complement NB (BoW)': 'Complement_NB_(BoW)',
+        }
+        for model_name, export_name in export_models.items():
+            if model_name in trained_models:
+                pipeline = trained_models[model_name]
+                self.save_model(pipeline.named_steps['clf'], export_name)
 
         # 保存所有结果
         results_path = os.path.join(MODELS_DIR, 'traditional_ml_results.csv')
@@ -274,44 +307,4 @@ class TraditionalMLModels:
 
 # ==================== 主函数 ====================
 if __name__ == '__main__':
-    from preprocessing.text_preprocessing import (
-        TextPreprocessor, generate_synthetic_data, split_data,
-        generate_stopwords_file, DATA_DIR
-    )
-
-    # 生成数据
-    data_path = os.path.join(DATA_DIR, 'synthetic_reviews.csv')
-    stopwords_path = os.path.join(DATA_DIR, 'stopwords', 'stopwords.txt')
-    generate_stopwords_file(stopwords_path)
-
-    try:
-        df = pd.read_csv(data_path)
-    except FileNotFoundError:
-        from preprocessing.text_preprocessing import generate_synthetic_data
-        df = generate_synthetic_data(n_samples=8000, save_path=data_path)
-
-    print(f"数据集: {len(df)} 条评论")
-
-    # 分词预处理
-    preprocessor = TextPreprocessor()
-    print("正在分词...")
-    df['text_processed'] = preprocessor.preprocess(df['text'].tolist())
-
-    # 划分数据集
-    train, val, test = split_data(df)
-    X_train_text = train['text_processed'].tolist()
-    X_test_text = test['text_processed'].tolist()
-    y_train = train['label'].values
-    y_test = test['label'].values
-
-    print(f"训练集: {len(X_train_text)} | 测试集: {len(X_test_text)}")
-
-    # 训练模型
-    ml_pipeline = TraditionalMLModels()
-    all_results, summary_df = ml_pipeline.train_and_evaluate(
-        X_train_text, X_test_text, y_train, y_test
-    )
-
-    print("\n" + "=" * 60)
-    print("传统机器学习模型训练完成！")
-    print("=" * 60)
+    print("该模块已切换为真实数据主流程，请使用: python main.py --step 2")
